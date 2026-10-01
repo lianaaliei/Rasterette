@@ -59,3 +59,77 @@ static float smooth01(float a, float b, float x) {
 }
 
 static M4 m4_identity(void) {
+    M4 r; memset(&r, 0, sizeof r);
+    r.m[0] = r.m[5] = r.m[10] = r.m[15] = 1.0f;
+    return r;
+}
+static M4 m4_mul(M4 a, M4 b) {
+    M4 r;
+    for (int i = 0; i < 4; i++)
+        for (int j = 0; j < 4; j++) {
+            float s = 0;
+            for (int k = 0; k < 4; k++) s += a.m[i * 4 + k] * b.m[k * 4 + j];
+            r.m[i * 4 + j] = s;
+        }
+    return r;
+}
+static M4 m4_translate(V3 t) {
+    M4 r = m4_identity();
+    r.m[3] = t.x; r.m[7] = t.y; r.m[11] = t.z;
+    return r;
+}
+static M4 m4_scale(float s) {
+    M4 r = m4_identity();
+    r.m[0] = r.m[5] = r.m[10] = s;
+    return r;
+}
+static M4 m4_rotx(float a) {
+    M4 r = m4_identity(); float c = cosf(a), s = sinf(a);
+    r.m[5] = c; r.m[6] = -s; r.m[9] = s; r.m[10] = c;
+    return r;
+}
+static M4 m4_roty(float a) {
+    M4 r = m4_identity(); float c = cosf(a), s = sinf(a);
+    r.m[0] = c; r.m[2] = s; r.m[8] = -s; r.m[10] = c;
+    return r;
+}
+static V4 m4_mulp(M4 m, V3 p) {
+    V4 r;
+    r.x = m.m[0] * p.x + m.m[1] * p.y + m.m[2] * p.z + m.m[3];
+    r.y = m.m[4] * p.x + m.m[5] * p.y + m.m[6] * p.z + m.m[7];
+    r.z = m.m[8] * p.x + m.m[9] * p.y + m.m[10] * p.z + m.m[11];
+    r.w = m.m[12] * p.x + m.m[13] * p.y + m.m[14] * p.z + m.m[15];
+    return r;
+}
+static V3 m4_point(M4 m, V3 p) { V4 r = m4_mulp(m, p); return v3(r.x, r.y, r.z); }
+static V3 m4_dir(M4 m, V3 d) {
+    return v3(m.m[0] * d.x + m.m[1] * d.y + m.m[2] * d.z,
+              m.m[4] * d.x + m.m[5] * d.y + m.m[6] * d.z,
+              m.m[8] * d.x + m.m[9] * d.y + m.m[10] * d.z);
+}
+/* View space: x right, y up, z forward (into the screen). */
+static M4 m4_lookat(V3 eye, V3 target, V3 up) {
+    V3 f = norm(sub(target, eye));
+    V3 r = norm(cross(up, f));
+    V3 u = cross(f, r);
+    M4 m = m4_identity();
+    m.m[0] = r.x; m.m[1] = r.y; m.m[2] = r.z; m.m[3] = -dot(r, eye);
+    m.m[4] = u.x; m.m[5] = u.y; m.m[6] = u.z; m.m[7] = -dot(u, eye);
+    m.m[8] = f.x; m.m[9] = f.y; m.m[10] = f.z; m.m[11] = -dot(f, eye);
+    return m;
+}
+/* Clip-space depth runs 0 (near) .. far, so z/w is in [0,1]; w = view-space z. */
+static M4 m4_perspective(float fovy, float aspect, float n, float f) {
+    float t = 1.0f / tanf(fovy * 0.5f);
+    M4 m; memset(&m, 0, sizeof m);
+    m.m[0] = t / aspect; m.m[5] = t;
+    m.m[10] = f / (f - n); m.m[11] = -f * n / (f - n);
+    m.m[14] = 1.0f;
+    return m;
+}
+static M4 m4_ortho(float radius, float n, float f) {
+    M4 m = m4_identity();
+    m.m[0] = 1.0f / radius; m.m[5] = 1.0f / radius;
+    m.m[10] = 1.0f / (f - n); m.m[11] = -n / (f - n);
+    return m;
+}
