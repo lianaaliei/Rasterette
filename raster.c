@@ -183,3 +183,64 @@ static Mesh make_sphere(int stacks, int slices) {
     fix_winding(&m);
     return m;
 }
+
+static Mesh make_cube(void) {
+    Mesh m; memset(&m, 0, sizeof m);
+    V3 axes[6] = {{1, 0, 0}, {-1, 0, 0}, {0, 1, 0}, {0, -1, 0}, {0, 0, 1}, {0, 0, -1}};
+    for (int f = 0; f < 6; f++) {
+        V3 n = axes[f];
+        V3 t = fabsf(n.y) > 0.9f ? v3(1, 0, 0) : v3(0, 1, 0);
+        V3 r = norm(cross(t, n)), u = cross(n, r);
+        uint32_t base = (uint32_t)m.nv;
+        mesh_vert(&m, add(n, add(mul(r, -1), mul(u, -1))), n, 0, 0);
+        mesh_vert(&m, add(n, add(mul(r, 1), mul(u, -1))), n, 1, 0);
+        mesh_vert(&m, add(n, add(mul(r, 1), mul(u, 1))), n, 1, 1);
+        mesh_vert(&m, add(n, add(mul(r, -1), mul(u, 1))), n, 0, 1);
+        mesh_tri(&m, base, base + 1, base + 2);
+        mesh_tri(&m, base, base + 2, base + 3);
+    }
+    fix_winding(&m);
+    return m;
+}
+
+static Mesh make_floor(float s) {
+    Mesh m; memset(&m, 0, sizeof m);
+    V3 up = v3(0, 1, 0);
+    mesh_vert(&m, v3(-s, 0, -s), up, 0, 0);
+    mesh_vert(&m, v3(-s, 0, s), up, 0, 1);
+    mesh_vert(&m, v3(s, 0, -s), up, 1, 0);
+    mesh_vert(&m, v3(s, 0, s), up, 1, 1);
+    mesh_tri(&m, 0, 1, 2);
+    mesh_tri(&m, 1, 3, 2);
+    return m;
+}
+
+static V3 knot_p(float u, float p, float q, float R) {
+    float cu = cosf(u), su = sinf(u), qp = q / p * u, cs = cosf(qp);
+    return v3(R * (2 + cs) * 0.5f * cu, R * (2 + cs) * 0.5f * su, R * sinf(qp) * 0.5f);
+}
+static Mesh make_knot(int tubular, int radial, float p, float q, float R, float tube) {
+    Mesh m; memset(&m, 0, sizeof m);
+    for (int i = 0; i <= tubular; i++) {
+        float u = (float)i / tubular * p * 2.0f * PI;
+        V3 p1 = knot_p(u, p, q, R), p2 = knot_p(u + 0.01f, p, q, R);
+        V3 T = sub(p2, p1), N = add(p2, p1);
+        V3 B = cross(T, N);
+        N = norm(cross(B, T)); B = norm(B);
+        for (int j = 0; j <= radial; j++) {
+            float v = (float)j / radial * 2.0f * PI;
+            V3 pos = add(p1, add(mul(N, -tube * cosf(v)), mul(B, tube * sinf(v))));
+            mesh_vert(&m, pos, norm(sub(pos, p1)), (float)i / tubular, (float)j / radial);
+        }
+    }
+    for (int i = 0; i < tubular; i++)
+        for (int j = 0; j < radial; j++) {
+            uint32_t a = i * (radial + 1) + j, b = (i + 1) * (radial + 1) + j;
+            mesh_tri(&m, a, b, a + 1);
+            mesh_tri(&m, b, b + 1, a + 1);
+        }
+    fix_winding(&m);
+    return m;
+}
+
+/* Minimal Wavefront OBJ loader: v / vt / vn / f (polygons are fan-triangulated). */
