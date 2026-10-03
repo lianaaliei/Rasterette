@@ -133,3 +133,53 @@ static M4 m4_ortho(float radius, float n, float f) {
     m.m[10] = 1.0f / (f - n); m.m[11] = -n / (f - n);
     return m;
 }
+
+/* ------------------------------------------------------------- meshes */
+typedef struct { V3 p, n; float u, v; } Vertex;
+typedef struct {
+    Vertex *v; int nv, cv;
+    uint32_t *i; int ni, ci;
+} Mesh;
+
+static void mesh_vert(Mesh *m, V3 p, V3 n, float u, float v) {
+    if (m->nv == m->cv) {
+        m->cv = m->cv ? m->cv * 2 : 256;
+        m->v = realloc(m->v, (size_t)m->cv * sizeof(Vertex));
+    }
+    Vertex x = {p, n, u, v};
+    m->v[m->nv++] = x;
+}
+static void mesh_tri(Mesh *m, uint32_t a, uint32_t b, uint32_t c) {
+    if (m->ni + 3 > m->ci) {
+        m->ci = m->ci ? m->ci * 2 : 768;
+        m->i = realloc(m->i, (size_t)m->ci * sizeof(uint32_t));
+    }
+    m->i[m->ni++] = a; m->i[m->ni++] = b; m->i[m->ni++] = c;
+}
+/* Make every triangle's winding agree with its vertex normals, so culling just works. */
+static void fix_winding(Mesh *m) {
+    for (int t = 0; t < m->ni; t += 3) {
+        Vertex *a = &m->v[m->i[t]], *b = &m->v[m->i[t + 1]], *c = &m->v[m->i[t + 2]];
+        V3 gn = cross(sub(b->p, a->p), sub(c->p, a->p));
+        V3 nn = add(add(a->n, b->n), c->n);
+        if (dot(gn, nn) < 0) { uint32_t s = m->i[t + 1]; m->i[t + 1] = m->i[t + 2]; m->i[t + 2] = s; }
+    }
+}
+
+static Mesh make_sphere(int stacks, int slices) {
+    Mesh m; memset(&m, 0, sizeof m);
+    for (int i = 0; i <= stacks; i++)
+        for (int j = 0; j <= slices; j++) {
+            float th = PI * i / stacks, ph = 2.0f * PI * j / slices;
+            V3 p = v3(sinf(th) * cosf(ph), cosf(th), sinf(th) * sinf(ph));
+            mesh_vert(&m, p, p, (float)j / slices, (float)i / stacks);
+        }
+    for (int i = 0; i < stacks; i++)
+        for (int j = 0; j < slices; j++) {
+            uint32_t a = i * (slices + 1) + j, b = (i + 1) * (slices + 1) + j;
+            mesh_tri(&m, a, b, a + 1);
+            mesh_tri(&m, b, b + 1, a + 1);
+        }
+    fix_winding(&m);
+    return m;
+}
