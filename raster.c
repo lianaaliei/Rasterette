@@ -321,3 +321,63 @@ static int load_obj(const char *path, Mesh *out) {
     *out = m;
     return 1;
 }
+
+/* -------------------------------------------------- procedural textures */
+static float hash3(int x, int y, int z) {
+    uint32_t h = (uint32_t)x * 374761393u + (uint32_t)y * 668265263u + (uint32_t)z * 2147483647u;
+    h = (h ^ (h >> 13)) * 1274126177u;
+    h ^= h >> 16;
+    return (h & 0xffffff) / 16777216.0f;
+}
+static float vnoise(V3 p) {
+    int xi = (int)floorf(p.x), yi = (int)floorf(p.y), zi = (int)floorf(p.z);
+    float fx = p.x - xi, fy = p.y - yi, fz = p.z - zi;
+    fx = fx * fx * (3 - 2 * fx); fy = fy * fy * (3 - 2 * fy); fz = fz * fz * (3 - 2 * fz);
+    float c[2][2][2];
+    for (int a = 0; a < 2; a++) for (int b = 0; b < 2; b++) for (int d = 0; d < 2; d++)
+        c[a][b][d] = hash3(xi + a, yi + b, zi + d);
+    float x00 = mixf(c[0][0][0], c[1][0][0], fx), x10 = mixf(c[0][1][0], c[1][1][0], fx);
+    float x01 = mixf(c[0][0][1], c[1][0][1], fx), x11 = mixf(c[0][1][1], c[1][1][1], fx);
+    return mixf(mixf(x00, x10, fy), mixf(x01, x11, fy), fz);
+}
+static float fbm(V3 p) {
+    float a = 0.5f, s = 0;
+    for (int i = 0; i < 4; i++) { s += a * vnoise(p); p = mul(p, 2.03f); a *= 0.5f; }
+    return s;
+}
+
+enum { TEX_NONE, TEX_CHECKER, TEX_MARBLE, TEX_WOOD, TEX_PALETTE };
+typedef struct {
+    V3 color, color2;
+    int tex; float tex_scale;
+    float spec, shin;   /* Blinn-Phong strength and exponent */
+    float refl;         /* Fresnel F0 for sky reflections */
+    float metal;        /* 0 = dielectric, 1 = metal (tinted reflection, no diffuse) */
+} Material;
+
+static V3 texture_color(const Material *m, float u, float v, V3 wp, float dist) {
+    switch (m->tex) {
+    case TEX_CHECKER: {
+        int iu = (int)floorf(u * m->tex_scale), iv = (int)floorf(v * m->tex_scale);
+        float c = ((iu + iv) & 1) ? 1.0f : 0.0f;
+        c = mixf(c, 0.5f, sat((dist - 14.0f) / 30.0f)); /* fade to the mean colour: no moiré */
+        return mix3(m->color, m->color2, c);
+    }
+    case TEX_MARBLE: {
+        float t = 0.5f + 0.5f * sinf(wp.x * 2.2f + 5.0f * fbm(mul(wp, 1.3f)));
+        return mix3(m->color2, m->color, smooth01(0.05f, 0.85f, t));
+    }
+    case TEX_WOOD: {
+        float g = fbm(v3(u * 4.0f, v * 3.0f, 0.0f));
+        float t = 0.5f + 0.5f * sinf(v * 42.0f + 7.0f * g);
+        return mix3(m->color, m->color2, t * t);
+    }
+    case TEX_PALETTE: {
+        float t = u * 2.0f; /* integer number of cycles: seamless around the knot */
+        return v3(0.55f + 0.45f * cosf(2 * PI * (t + 0.00f)),
+                  0.55f + 0.45f * cosf(2 * PI * (t + 0.33f)),
+                  0.55f + 0.45f * cosf(2 * PI * (t + 0.67f)));
+    }
+    default: return v3(1, 1, 1);
+    }
+}
