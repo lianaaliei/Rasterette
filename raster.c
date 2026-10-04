@@ -244,3 +244,80 @@ static Mesh make_knot(int tubular, int radial, float p, float q, float R, float 
 }
 
 /* Minimal Wavefront OBJ loader: v / vt / vn / f (polygons are fan-triangulated). */
+static void obj_corner(const char *tok, int *vi, int *ti, int *ni) {
+    char *p;
+    *vi = (int)strtol(tok, &p, 10); *ti = 0; *ni = 0;
+    if (*p == '/') {
+        p++;
+        if (*p != '/') *ti = (int)strtol(p, &p, 10);
+        if (*p == '/') { p++; *ni = (int)strtol(p, &p, 10); }
+    }
+}
+static int load_obj(const char *path, Mesh *out) {
+    FILE *f = fopen(path, "r");
+    if (!f) return 0;
+    V3 *vs = NULL, *ns = NULL; float *ts = NULL;
+    int nvs = 0, nns = 0, nts = 0, cvs = 0, cns = 0, cts = 0;
+    Mesh m; memset(&m, 0, sizeof m);
+    char line[1024];
+    while (fgets(line, sizeof line, f)) {
+        if (!strncmp(line, "v ", 2)) {
+            V3 p; if (sscanf(line + 2, "%f %f %f", &p.x, &p.y, &p.z) == 3) {
+                if (nvs == cvs) { cvs = cvs ? cvs * 2 : 1024; vs = realloc(vs, cvs * sizeof(V3)); }
+                vs[nvs++] = p;
+            }
+        } else if (!strncmp(line, "vn ", 3)) {
+            V3 p; if (sscanf(line + 3, "%f %f %f", &p.x, &p.y, &p.z) == 3) {
+                if (nns == cns) { cns = cns ? cns * 2 : 1024; ns = realloc(ns, cns * sizeof(V3)); }
+                ns[nns++] = p;
+            }
+        } else if (!strncmp(line, "vt ", 3)) {
+            float u, v; if (sscanf(line + 3, "%f %f", &u, &v) == 2) {
+                if (nts + 2 > cts) { cts = cts ? cts * 2 : 2048; ts = realloc(ts, cts * sizeof(float)); }
+                ts[nts++] = u; ts[nts++] = v;
+            }
+        } else if (!strncmp(line, "f ", 2)) {
+            uint32_t first = 0, prev = 0; int count = 0;
+            for (char *tok = strtok(line + 2, " \t\r\n"); tok; tok = strtok(NULL, " \t\r\n")) {
+                int vi, ti, ni; obj_corner(tok, &vi, &ti, &ni);
+                if (vi < 0) vi += nvs + 1;
+                if (ti < 0) ti += nts / 2 + 1;
+                if (ni < 0) ni += nns + 1;
+                if (vi < 1 || vi > nvs) continue;
+                V3 n = (ni >= 1 && ni <= nns) ? ns[ni - 1] : v3(0, 0, 0);
+                float u = 0, v = 0;
+                if (ti >= 1 && ti <= nts / 2) { u = ts[(ti - 1) * 2]; v = ts[(ti - 1) * 2 + 1]; }
+                uint32_t idx = (uint32_t)m.nv;
+                mesh_vert(&m, vs[vi - 1], n, u, v);
+                if (count == 0) first = idx;
+                if (count >= 2) mesh_tri(&m, first, prev, idx);
+                prev = idx; count++;
+            }
+        }
+    }
+    fclose(f);
+    free(vs); free(ns); free(ts);
+    if (m.ni == 0) return 0;
+    /* faces without normals get flat normals from their winding (assumed CCW = outward) */
+    for (int t = 0; t < m.ni; t += 3) {
+        Vertex *a = &m.v[m.i[t]], *b = &m.v[m.i[t + 1]], *c = &m.v[m.i[t + 2]];
+        if (len(a->n) < 1e-6f) {
+            V3 fn = norm(cross(sub(b->p, a->p), sub(c->p, a->p)));
+            a->n = b->n = c->n = fn;
+        }
+    }
+    /* centre it and scale it to a unit sphere */
+    V3 lo = m.v[0].p, hi = m.v[0].p;
+    for (int i = 1; i < m.nv; i++) {
+        V3 p = m.v[i].p;
+        lo = v3(fminf(lo.x, p.x), fminf(lo.y, p.y), fminf(lo.z, p.z));
+        hi = v3(fmaxf(hi.x, p.x), fmaxf(hi.y, p.y), fmaxf(hi.z, p.z));
+    }
+    V3 c = mul(add(lo, hi), 0.5f);
+    float r = 0;
+    for (int i = 0; i < m.nv; i++) r = fmaxf(r, len(sub(m.v[i].p, c)));
+    for (int i = 0; i < m.nv; i++) m.v[i].p = mul(sub(m.v[i].p, c), 1.0f / r);
+    fix_winding(&m);
+    *out = m;
+    return 1;
+}
