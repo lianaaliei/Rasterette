@@ -381,3 +381,59 @@ static V3 texture_color(const Material *m, float u, float v, V3 wp, float dist) 
     default: return v3(1, 1, 1);
     }
 }
+
+/* ------------------------------------------------------ scene globals */
+static V3 L_DIR;               /* unit vector pointing toward the sun */
+static const V3 SUN_COL = {3.0f, 2.65f, 2.2f};
+static const V3 SKY_HORIZON = {0.62f, 0.72f, 0.88f};
+static const V3 SKY_ZENITH = {0.12f, 0.30f, 0.70f};
+static const V3 AMB_SKY = {0.20f, 0.27f, 0.38f};
+static const V3 AMB_GROUND = {0.14f, 0.12f, 0.10f};
+static float *shadow_map;
+static M4 light_vp;
+
+static V3 sky(V3 d) {
+    V3 c;
+    if (d.y >= 0) c = mix3(SKY_HORIZON, SKY_ZENITH, sqrtf(sat(d.y)));
+    else c = mix3(SKY_HORIZON, v3(0.16f, 0.15f, 0.14f), sat(-d.y * 3.0f));
+    float s = sat(dot(d, L_DIR));
+    c = add(c, mul(v3(1.0f, 0.85f, 0.6f), powf(s, 8.0f) * 0.25f + powf(s, 600.0f) * 8.0f));
+    return c;
+}
+
+static float shadow_at(V3 wp, V3 n) {
+    V3 p = add(wp, mul(n, 0.05f)); /* normal offset fights shadow acne */
+    V4 lc = m4_mulp(light_vp, p);
+    float sx = (lc.x * 0.5f + 0.5f) * SM_RES, sy = (0.5f - lc.y * 0.5f) * SM_RES;
+    float z = lc.z - 0.0012f;
+    if (sx < 3 || sy < 3 || sx >= SM_RES - 4 || sy >= SM_RES - 4 || z > 1.0f) return 1.0f;
+    int cx = (int)sx, cy = (int)sy, lit = 0;
+    for (int dy = -2; dy <= 2; dy++)
+        for (int dx = -2; dx <= 2; dx++)
+            lit += z <= shadow_map[(cy + dy) * SM_RES + cx + dx];
+    return lit / 25.0f;
+}
+
+/* ------------------------------------------------------- rasteriser */
+typedef struct { V4 c; float v[NV]; } CV;           /* clip-space vertex + varyings */
+typedef struct { int w, h; float *depth, *color; } Target;
+typedef void (*FragFn)(void *ctx, int x, int y, float z, const float *var);
+
+static CV cv_lerp(const CV *a, const CV *b, float t) {
+    CV r;
+    r.c.x = mixf(a->c.x, b->c.x, t); r.c.y = mixf(a->c.y, b->c.y, t);
+    r.c.z = mixf(a->c.z, b->c.z, t); r.c.w = mixf(a->c.w, b->c.w, t);
+    for (int k = 0; k < NV; k++) r.v[k] = mixf(a->v[k], b->v[k], t);
+    return r;
+}
+/* Clip a triangle against the near plane (clip z >= 0). Returns 0, 3 or 4 vertices. */
+static int clip_near(const CV *in, CV *out) {
+    int n = 0;
+    for (int i = 0; i < 3; i++) {
+        const CV *a = &in[i], *b = &in[(i + 1) % 3];
+        int ina = a->c.z >= 0, inb = b->c.z >= 0;
+        if (ina) out[n++] = *a;
+        if (ina != inb) out[n++] = cv_lerp(a, b, a->c.z / (a->c.z - b->c.z));
+    }
+    return n;
+}
