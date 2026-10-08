@@ -552,3 +552,64 @@ static void crc_init(void) {
         for (int k = 0; k < 8; k++) c = (c & 1) ? 0xedb88320u ^ (c >> 1) : c >> 1;
         crc_tab[n] = c;
     }
+}
+static uint32_t crc_update(uint32_t c, const uint8_t *b, size_t n) {
+    for (size_t i = 0; i < n; i++) c = crc_tab[(c ^ b[i]) & 0xff] ^ (c >> 8);
+    return c;
+}
+static void put32(uint8_t *p, uint32_t v) { p[0] = v >> 24; p[1] = v >> 16; p[2] = v >> 8; p[3] = v; }
+static void write_chunk(FILE *f, const char *type, const uint8_t *data, uint32_t n) {
+    uint8_t hdr[8];
+    put32(hdr, n); memcpy(hdr + 4, type, 4);
+    fwrite(hdr, 1, 8, f);
+    if (n) fwrite(data, 1, n, f);
+    uint32_t c = crc_update(0xffffffffu, (const uint8_t *)type, 4);
+    if (n) c = crc_update(c, data, n);
+    uint8_t tail[4]; put32(tail, ~c);
+    fwrite(tail, 1, 4, f);
+}
+static int write_png(const char *path, int w, int h, const uint8_t *rgb) {
+    FILE *f = fopen(path, "wb");
+    if (!f) return 0;
+    crc_init();
+    size_t rowb = (size_t)w * 3 + 1, raw_n = rowb * h;
+    uint8_t *raw = malloc(raw_n);
+    for (int y = 0; y < h; y++) {
+        raw[y * rowb] = 0; /* filter: none */
+        memcpy(raw + y * rowb + 1, rgb + (size_t)y * w * 3, (size_t)w * 3);
+    }
+    size_t nblocks = raw_n / 65535 + 1;
+    size_t z_n = 2 + raw_n + nblocks * 5 + 4;
+    uint8_t *z = malloc(z_n), *zp = z;
+    *zp++ = 0x78; *zp++ = 0x01;
+    uint32_t a = 1, b = 0;
+    for (size_t i = 0; i < raw_n; i++) { a = (a + raw[i]) % 65521; b = (b + a) % 65521; }
+    for (size_t off = 0; off < raw_n || off == 0;) {
+        size_t n = raw_n - off > 65535 ? 65535 : raw_n - off;
+        *zp++ = (off + n >= raw_n) ? 1 : 0;
+        *zp++ = n & 0xff; *zp++ = n >> 8; *zp++ = ~n & 0xff; *zp++ = (~n >> 8) & 0xff;
+        memcpy(zp, raw + off, n); zp += n; off += n;
+        if (n == 0) break;
+    }
+    put32(zp, (b << 16) | a); zp += 4;
+    static const uint8_t sig[8] = {0x89, 'P', 'N', 'G', 0x0d, 0x0a, 0x1a, 0x0a};
+    fwrite(sig, 1, 8, f);
+    uint8_t ihdr[13]; put32(ihdr, w); put32(ihdr + 4, h);
+    ihdr[8] = 8; ihdr[9] = 2; ihdr[10] = 0; ihdr[11] = 0; ihdr[12] = 0;
+    write_chunk(f, "IHDR", ihdr, 13);
+    write_chunk(f, "IDAT", z, (uint32_t)(zp - z));
+    write_chunk(f, "IEND", NULL, 0);
+    fclose(f); free(raw); free(z);
+    return 1;
+}
+
+/* ------------------------------------------------------------ scene */
+typedef struct { const Mesh *mesh; M4 model; Material mat; int cast_shadow, cull; } Obj;
+
+static Mesh g_sphere, g_cube, g_floor, g_hero;
+static int g_hero_is_obj;
+
+static float aces(float x) {
+    x *= 0.95f;
+    return sat((x * (2.51f * x + 0.03f)) / (x * (2.43f * x + 0.59f) + 0.14f));
+}
