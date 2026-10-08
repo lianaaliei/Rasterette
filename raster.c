@@ -437,3 +437,69 @@ static int clip_near(const CV *in, CV *out) {
     }
     return n;
 }
+
+static void raster_tri(Target *t, const CV *a, const CV *b, const CV *c, FragFn fn, void *ctx) {
+    const CV *v[3] = {a, b, c};
+    float sx[3], sy[3], sz[3], iw[3], pv[3][NV];
+    for (int i = 0; i < 3; i++) {
+        iw[i] = 1.0f / v[i]->c.w;
+        sx[i] = (v[i]->c.x * iw[i] * 0.5f + 0.5f) * t->w;
+        sy[i] = (0.5f - v[i]->c.y * iw[i] * 0.5f) * t->h;
+        sz[i] = v[i]->c.z * iw[i];
+        for (int k = 0; k < NV; k++) pv[i][k] = v[i]->v[k] * iw[i]; /* attribute / w */
+    }
+    float area = (sx[2] - sx[0]) * (sy[1] - sy[0]) - (sy[2] - sy[0]) * (sx[1] - sx[0]);
+    if (fabsf(area) < 1e-9f) return;
+    float inv = 1.0f / area;
+    int x0 = (int)fmaxf(0.0f, floorf(fminf(sx[0], fminf(sx[1], sx[2]))));
+    int x1 = (int)fminf((float)t->w - 1, ceilf(fmaxf(sx[0], fmaxf(sx[1], sx[2]))));
+    int y0 = (int)fmaxf(0.0f, floorf(fminf(sy[0], fminf(sy[1], sy[2]))));
+    int y1 = (int)fminf((float)t->h - 1, ceilf(fmaxf(sy[0], fmaxf(sy[1], sy[2]))));
+    float var[NV];
+    for (int y = y0; y <= y1; y++) {
+        float py = y + 0.5f;
+        for (int x = x0; x <= x1; x++) {
+            float px = x + 0.5f;
+            /* edge functions = barycentric coordinates in screen space */
+            float w0 = ((px - sx[1]) * (sy[2] - sy[1]) - (py - sy[1]) * (sx[2] - sx[1])) * inv;
+            float w1 = ((px - sx[2]) * (sy[0] - sy[2]) - (py - sy[2]) * (sx[0] - sx[2])) * inv;
+            float w2 = ((px - sx[0]) * (sy[1] - sy[0]) - (py - sy[0]) * (sx[1] - sx[0])) * inv;
+            if (w0 < 0 || w1 < 0 || w2 < 0) continue;
+            float z = w0 * sz[0] + w1 * sz[1] + w2 * sz[2];
+            if (z < 0 || z > 1) continue;
+            size_t di = (size_t)y * t->w + x;
+            if (z >= t->depth[di]) continue;
+            t->depth[di] = z;
+            if (!fn) continue;
+            float iwp = w0 * iw[0] + w1 * iw[1] + w2 * iw[2], rw = 1.0f / iwp;
+            for (int k = 0; k < NV; k++)
+                var[k] = (w0 * pv[0][k] + w1 * pv[1][k] + w2 * pv[2][k]) * rw; /* perspective-correct */
+            fn(ctx, x, y, z, var);
+        }
+    }
+}
+
+static void draw_mesh(Target *t, const Mesh *m, M4 model, M4 vp, V3 eye, int cull, FragFn fn, void *ctx) {
+    CV *cv = malloc((size_t)m->nv * sizeof(CV));
+    for (int i = 0; i < m->nv; i++) {
+        V3 wp = m4_point(model, m->v[i].p);
+        V3 wn = norm(m4_dir(model, m->v[i].n)); /* fine for rotation + uniform scale */
+        cv[i].c = m4_mulp(vp, wp);
+        cv[i].v[0] = wp.x; cv[i].v[1] = wp.y; cv[i].v[2] = wp.z;
+        cv[i].v[3] = wn.x; cv[i].v[4] = wn.y; cv[i].v[5] = wn.z;
+        cv[i].v[6] = m->v[i].u; cv[i].v[7] = m->v[i].v;
+    }
+    for (int k = 0; k < m->ni; k += 3) {
+        CV tri[3] = {cv[m->i[k]], cv[m->i[k + 1]], cv[m->i[k + 2]]};
+        if (cull) {
+            V3 p0 = v3(tri[0].v[0], tri[0].v[1], tri[0].v[2]);
+            V3 p1 = v3(tri[1].v[0], tri[1].v[1], tri[1].v[2]);
+            V3 p2 = v3(tri[2].v[0], tri[2].v[1], tri[2].v[2]);
+            if (dot(cross(sub(p1, p0), sub(p2, p0)), sub(eye, p0)) <= 0) continue;
+        }
+        CV poly[4];
+        int n = clip_near(tri, poly);
+        for (int j = 1; j + 1 < n; j++) raster_tri(t, &poly[0], &poly[j], &poly[j + 1], fn, ctx);
+    }
+    free(cv);
+}
