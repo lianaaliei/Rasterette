@@ -503,3 +503,52 @@ static void draw_mesh(Target *t, const Mesh *m, M4 model, M4 vp, V3 eye, int cul
     }
     free(cv);
 }
+
+/* ---------------------------------------------------------- shading */
+typedef struct { Target *t; const Material *mat; V3 eye; } MainCtx;
+
+static void frag_main(void *vctx, int x, int y, float z, const float *var) {
+    (void)z;
+    MainCtx *c = vctx;
+    const Material *m = c->mat;
+    V3 wp = v3(var[0], var[1], var[2]);
+    V3 n = norm(v3(var[3], var[4], var[5]));
+    V3 view = sub(c->eye, wp);
+    float dist = len(view);
+    view = mul(view, 1.0f / dist);
+
+    V3 albedo = vmul(texture_color(m, var[6], var[7], wp, dist), v3(1, 1, 1));
+    if (m->tex == TEX_NONE) albedo = m->color;
+
+    float sh = shadow_at(wp, n);
+    float ndl = sat(dot(n, L_DIR));
+    V3 H = norm(add(L_DIR, view));
+    float spec = powf(sat(dot(n, H)), m->shin) * m->spec * (ndl > 0 ? 1.0f : 0.0f);
+
+    V3 sun = mul(SUN_COL, sh);
+    V3 hemi = mix3(AMB_GROUND, AMB_SKY, n.y * 0.5f + 0.5f);
+    V3 diffuse = vmul(mul(albedo, 1.0f - m->metal), add(mul(sun, ndl), hemi));
+    V3 col = add(diffuse, mul(sun, spec));
+
+    /* Fresnel-weighted reflection of the sky */
+    float ndv = sat(dot(n, view));
+    float fres = m->refl + (1.0f - m->refl) * powf(1.0f - ndv, 5.0f);
+    V3 R = sub(mul(n, 2.0f * dot(n, view)), view);
+    V3 tint = mix3(v3(1, 1, 1), albedo, m->metal);
+    col = add(mul(col, 1.0f - fres), mul(vmul(sky(R), tint), fres * (0.35f + 0.65f * sat(0.4f + sh))));
+
+    float fog = 1.0f - expf(-dist * 0.0055f);
+    col = mix3(col, SKY_HORIZON, fog);
+
+    float *px = c->t->color + ((size_t)y * c->t->w + x) * 3;
+    px[0] = col.x; px[1] = col.y; px[2] = col.z;
+}
+
+/* ------------------------------------------------------------ PNG out */
+static uint32_t crc_tab[256];
+static void crc_init(void) {
+    for (uint32_t n = 0; n < 256; n++) {
+        uint32_t c = n;
+        for (int k = 0; k < 8; k++) c = (c & 1) ? 0xedb88320u ^ (c >> 1) : c >> 1;
+        crc_tab[n] = c;
+    }
