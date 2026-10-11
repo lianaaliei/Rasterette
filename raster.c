@@ -679,3 +679,60 @@ static void render_frame(float t, int W, int H, int SS, uint8_t *out) {
             V3 c = sky(d);
             color[i * 3] = c.x; color[i * 3 + 1] = c.y; color[i * 3 + 2] = c.z;
         }
+
+    /* ---- tone map, gamma, supersample down, vignette ---- */
+    for (int y = 0; y < H; y++)
+        for (int x = 0; x < W; x++) {
+            float acc[3] = {0, 0, 0};
+            for (int sy = 0; sy < SS; sy++)
+                for (int sx = 0; sx < SS; sx++) {
+                    size_t i = ((size_t)(y * SS + sy) * RW + (x * SS + sx)) * 3;
+                    for (int k = 0; k < 3; k++) acc[k] += powf(aces(color[i + k]), 1.0f / 2.2f);
+                }
+            float nx = ((x + 0.5f) / W) * 2.0f - 1.0f, ny = ((y + 0.5f) / H) * 2.0f - 1.0f;
+            float vig = 1.0f - 0.22f * (nx * nx + ny * ny) * 0.5f;
+            for (int k = 0; k < 3; k++)
+                out[((size_t)y * W + x) * 3 + k] = (uint8_t)(sat(acc[k] / (SS * SS) * vig) * 255.0f + 0.5f);
+        }
+    free(color); free(depth);
+}
+
+int main(int argc, char **argv) {
+    int W = 1280, H = 720, SS = 2, frames = 0;
+    const char *out = NULL, *obj_path = NULL;
+    for (int i = 1; i < argc; i++) {
+        if (!strcmp(argv[i], "-w") && i + 1 < argc) W = atoi(argv[++i]);
+        else if (!strcmp(argv[i], "-h") && i + 1 < argc) H = atoi(argv[++i]);
+        else if (!strcmp(argv[i], "-s") && i + 1 < argc) SS = atoi(argv[++i]);
+        else if (!strcmp(argv[i], "--frames") && i + 1 < argc) frames = atoi(argv[++i]);
+        else if (!strcmp(argv[i], "-o") && i + 1 < argc) out = argv[++i];
+        else if (!strcmp(argv[i], "--obj") && i + 1 < argc) obj_path = argv[++i];
+        else { fprintf(stderr, "usage: %s [-w N] [-h N] [-s ssaa] [--frames N] [-o name] [--obj file.obj]\n", argv[0]); return 1; }
+    }
+    if (W < 16 || H < 16 || SS < 1 || SS > 6) { fprintf(stderr, "bad size\n"); return 1; }
+
+    L_DIR = norm(v3(0.55f, 0.85f, 0.38f));
+    g_sphere = make_sphere(48, 96);
+    g_cube = make_cube();
+    g_floor = make_floor(60.0f);
+    if (obj_path && load_obj(obj_path, &g_hero)) { g_hero_is_obj = 1; printf("loaded %s: %d triangles\n", obj_path, g_hero.ni / 3); }
+    else {
+        if (obj_path) fprintf(stderr, "could not read %s, using the torus knot\n", obj_path);
+        g_hero = make_knot(480, 28, 2.0f, 3.0f, 1.0f, 0.3f);
+    }
+    shadow_map = malloc((size_t)SM_RES * SM_RES * sizeof(float));
+    uint8_t *img = malloc((size_t)W * H * 3);
+
+    int n = frames > 0 ? frames : 1;
+    for (int i = 0; i < n; i++) {
+        float t = frames > 0 ? 2.0f * PI * i / frames : 0.0f;
+        char name[512];
+        if (frames > 0) snprintf(name, sizeof name, "%s_%03d.png", out ? out : "frame", i);
+        else snprintf(name, sizeof name, "%s", out ? out : "render.png");
+        clock_t t0 = clock();
+        render_frame(t, W, H, SS, img);
+        if (!write_png(name, W, H, img)) { fprintf(stderr, "cannot write %s\n", name); return 1; }
+        printf("%s  %dx%d  %dx SSAA  %.2fs\n", name, W, H, SS, (double)(clock() - t0) / CLOCKS_PER_SEC);
+    }
+    return 0;
+}
