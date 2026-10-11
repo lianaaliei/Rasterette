@@ -613,3 +613,69 @@ static float aces(float x) {
     x *= 0.95f;
     return sat((x * (2.51f * x + 0.03f)) / (x * (2.43f * x + 0.59f) + 0.14f));
 }
+
+static void render_frame(float t, int W, int H, int SS, uint8_t *out) {
+    int RW = W * SS, RH = H * SS;
+    size_t npix = (size_t)RW * RH;
+    float *color = calloc(npix * 3, sizeof(float));
+    float *depth = malloc(npix * sizeof(float));
+    for (size_t i = 0; i < npix; i++) depth[i] = 2.0f;
+
+    /* ---- build the scene for this moment in time ---- */
+    Obj objs[32]; int no = 0;
+    Material floor_m = {{0.78f, 0.75f, 0.70f}, {0.07f, 0.08f, 0.11f}, TEX_CHECKER, 40.0f, 0.15f, 60.0f, 0.04f, 0.0f};
+    objs[no++] = (Obj){&g_floor, m4_identity(), floor_m, 0, 0};
+
+    Material hero_m = {{0.9f, 0.9f, 0.9f}, {0, 0, 0}, TEX_PALETTE, 1.0f, 1.6f, 120.0f, 0.5f, 0.9f};
+    if (g_hero_is_obj) { hero_m.tex = TEX_NONE; hero_m.color = v3(1.0f, 0.72f, 0.35f); }
+    M4 hero = m4_mul(m4_translate(v3(0, 1.85f, 0)), m4_mul(m4_roty(t), m4_mul(m4_rotx(1.15f), m4_scale(g_hero_is_obj ? 1.6f : 0.95f))));
+    objs[no++] = (Obj){&g_hero, hero, hero_m, 1, 1};
+
+    Material marble = {{0.93f, 0.93f, 0.95f}, {0.10f, 0.22f, 0.28f}, TEX_MARBLE, 1.0f, 0.9f, 120.0f, 0.05f, 0.0f};
+    objs[no++] = (Obj){&g_sphere, m4_mul(m4_translate(v3(3.1f, 0.95f, 1.2f)), m4_scale(0.95f)), marble, 1, 1};
+
+    Material wood = {{0.62f, 0.38f, 0.18f}, {0.28f, 0.14f, 0.06f}, TEX_WOOD, 1.0f, 0.25f, 30.0f, 0.04f, 0.0f};
+    objs[no++] = (Obj){&g_cube, m4_mul(m4_translate(v3(-3.0f, 0.75f, -0.4f)), m4_mul(m4_roty(t + 0.6f), m4_scale(0.75f))), wood, 1, 1};
+
+    for (int i = 0; i < 7; i++) {
+        float ang = (float)i / 7.0f * 2.0f * PI + t;
+        float hue = (float)i / 7.0f;
+        Material bead = {{0.55f + 0.45f * cosf(2 * PI * hue), 0.55f + 0.45f * cosf(2 * PI * (hue + 0.33f)),
+                          0.55f + 0.45f * cosf(2 * PI * (hue + 0.67f))},
+                         {0, 0, 0}, TEX_NONE, 1.0f, 1.0f, 140.0f, 0.12f, 0.0f};
+        objs[no++] = (Obj){&g_sphere, m4_mul(m4_translate(v3(5.6f * cosf(ang), 0.38f, 5.6f * sinf(ang))), m4_scale(0.38f)), bead, 1, 1};
+    }
+
+    /* ---- shadow pass: depth-only render from the sun ---- */
+    V3 centre = v3(0, 1.0f, 0);
+    V3 light_pos = add(centre, mul(L_DIR, 15.0f));
+    light_vp = m4_mul(m4_ortho(SM_RADIUS, 1.0f, 30.0f), m4_lookat(light_pos, centre, v3(0, 1, 0)));
+    for (int i = 0; i < SM_RES * SM_RES; i++) shadow_map[i] = 2.0f;
+    Target st = {SM_RES, SM_RES, shadow_map, NULL};
+    for (int i = 0; i < no; i++)
+        if (objs[i].cast_shadow) draw_mesh(&st, objs[i].mesh, objs[i].model, light_vp, light_pos, 0, NULL, NULL);
+
+    /* ---- main pass ---- */
+    float angle = 0.6f + t;
+    V3 eye = v3(8.0f * sinf(angle), 2.9f, 8.0f * cosf(angle));
+    V3 target = v3(0, 1.2f, 0);
+    float fov = 0.68f, aspect = (float)W / H;
+    M4 vp = m4_mul(m4_perspective(fov, aspect, 0.1f, 80.0f), m4_lookat(eye, target, v3(0, 1, 0)));
+    Target mt = {RW, RH, depth, color};
+    for (int i = 0; i < no; i++) {
+        MainCtx ctx = {&mt, &objs[i].mat, eye};
+        draw_mesh(&mt, objs[i].mesh, objs[i].model, vp, eye, objs[i].cull, frag_main, &ctx);
+    }
+
+    /* ---- sky behind everything ---- */
+    V3 f = norm(sub(target, eye)), r = norm(cross(v3(0, 1, 0), f)), u = cross(f, r);
+    float th = tanf(fov * 0.5f);
+    for (int y = 0; y < RH; y++)
+        for (int x = 0; x < RW; x++) {
+            size_t i = (size_t)y * RW + x;
+            if (depth[i] <= 1.5f) continue;
+            float nx = ((x + 0.5f) / RW) * 2.0f - 1.0f, ny = 1.0f - ((y + 0.5f) / RH) * 2.0f;
+            V3 d = norm(add(f, add(mul(r, nx * aspect * th), mul(u, ny * th))));
+            V3 c = sky(d);
+            color[i * 3] = c.x; color[i * 3 + 1] = c.y; color[i * 3 + 2] = c.z;
+        }
