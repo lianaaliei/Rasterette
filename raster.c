@@ -1,5 +1,5 @@
 /*
- * raster.c — a software 3D renderer written from scratch in plain C99.
+ * raster.c: a software 3D renderer written from scratch in plain C99.
  *
  * No graphics API, no libraries (only libm). Everything between "triangle" and
  * "PNG file" is implemented here:
